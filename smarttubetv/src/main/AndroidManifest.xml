@@ -319,6 +319,14 @@
             android:screenOrientation="unspecified"/>
 
         <!-- END Launchers -->
+        <!-- PiloTube (car): PilotCar asks before reopening the app in a different split pane -->
+        <receiver
+            android:name="com.liskovsoft.smartyoutubetv2.tv.car.SplitRelaunchReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="org.smarttube.car.SPLIT_RELAUNCH" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

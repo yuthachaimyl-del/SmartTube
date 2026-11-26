@@ -18,6 +18,8 @@ package com.google.android.exoplayer2.audio;
 import android.content.Context;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.os.Handler;
+import android.os.Looper;
 import androidx.annotation.IntDef;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
@@ -99,6 +101,9 @@ public final class AudioFocusManager {
 
   private static final float VOLUME_MULTIPLIER_DUCK = 0.2f;
   private static final float VOLUME_MULTIPLIER_DEFAULT = 1.0f;
+  // Car: some head-unit apps duck us and never give the focus back. Take it back after this long.
+  private static final long DUCK_TAKE_BACK_MS = 15_000;
+  private static final long TAKE_BACK_RETRY_MS = 30_000;
 
   private final AudioManager audioManager;
   private final AudioFocusListener focusListener;
@@ -111,6 +116,9 @@ public final class AudioFocusManager {
 
   private @MonotonicNonNull AudioFocusRequest audioFocusRequest;
   private boolean rebuildAudioFocusRequest;
+  private boolean playWhenReady;
+  private final Handler handler = new Handler(Looper.getMainLooper());
+  private final Runnable takeBack = this::takeBackFromDucking;
 
   /**
    * Constructs an AudioFocusManager to automatically handle audio focus for a player.
@@ -169,6 +177,7 @@ public final class AudioFocusManager {
    */
   @PlayerCommand
   public int handlePrepare(boolean playWhenReady) {
+    this.playWhenReady = playWhenReady;
     return playWhenReady ? requestAudioFocus() : PLAYER_COMMAND_DO_NOT_PLAY;
   }
 
@@ -181,6 +190,12 @@ public final class AudioFocusManager {
    */
   @PlayerCommand
   public int handleSetPlayWhenReady(boolean playWhenReady, int playerState) {
+    this.playWhenReady = playWhenReady;
+    if (playWhenReady && audioFocusState == AUDIO_FOCUS_STATE_LOSS_TRANSIENT_DUCK) {
+      // Car: the user pressed play while ducked - take the focus back now.
+      handler.removeCallbacks(takeBack);
+      handler.post(takeBack);
+    }
     if (!playWhenReady) {
       abandonAudioFocus();
       return PLAYER_COMMAND_DO_NOT_PLAY;
@@ -191,6 +206,8 @@ public final class AudioFocusManager {
 
   /** Called by the player as part of {@link ExoPlayer#stop(boolean)}. */
   public void handleStop() {
+    playWhenReady = false;
+    handler.removeCallbacks(takeBack);
     abandonAudioFocus(/* forceAbandon= */ true);
   }
 
@@ -274,17 +291,48 @@ public final class AudioFocusManager {
               ? new AudioFocusRequest.Builder(focusGain)
               : new AudioFocusRequest.Builder(audioFocusRequest);
 
-      boolean willPauseWhenDucked = willPauseWhenDucked();
       audioFocusRequest =
           builder
               .setAudioAttributes(Assertions.checkNotNull(audioAttributes).getAudioAttributesV21())
-              .setWillPauseWhenDucked(willPauseWhenDucked)
+              .setWillPauseWhenDucked(true) // Car: we duck ourselves (and can take the focus back)
               .setOnAudioFocusChangeListener(focusListener)
               .build();
 
       rebuildAudioFocusRequest = false;
     }
     return audioManager.requestAudioFocus(audioFocusRequest);
+  }
+
+  /** Car: another app ducked us for too long (e.g. a head-unit app that never abandons focus): take it back. */
+  private void takeBackFromDucking() {
+    if (audioFocusState != AUDIO_FOCUS_STATE_LOSS_TRANSIENT_DUCK || focusGain != C.AUDIOFOCUS_GAIN || !playWhenReady) {
+      return;
+    }
+    int mode = audioManager.getMode();
+    if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_RINGTONE) {
+      Log.i(TAG, "Car: ducked, but a call is on (mode " + mode + "): leaving the sound low");
+      handler.postDelayed(takeBack, TAKE_BACK_RETRY_MS);
+      return;
+    }
+    if (Util.SDK_INT >= 26) {
+      abandonAudioFocusV26();
+    } else {
+      abandonAudioFocusDefault();
+    }
+    audioFocusState = AUDIO_FOCUS_STATE_NO_FOCUS;
+    int result = Util.SDK_INT >= 26 ? requestAudioFocusV26() : requestAudioFocusDefault();
+    if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+      audioFocusState = AUDIO_FOCUS_STATE_HAVE_FOCUS;
+      Log.i(TAG, "Car: another app kept the sound ducked: took the audio focus back, full volume again");
+      if (volumeMultiplier != VOLUME_MULTIPLIER_DEFAULT) {
+        volumeMultiplier = VOLUME_MULTIPLIER_DEFAULT;
+        playerControl.setVolumeMultiplier(VOLUME_MULTIPLIER_DEFAULT);
+      }
+      return;
+    }
+    audioFocusState = AUDIO_FOCUS_STATE_LOSS_TRANSIENT_DUCK;
+    Log.i(TAG, "Car: ducked, the audio focus wasn't given back (" + result + "): trying again later");
+    handler.postDelayed(takeBack, TAKE_BACK_RETRY_MS);
   }
 
   private void abandonAudioFocusDefault() {
@@ -408,6 +456,14 @@ public final class AudioFocusManager {
           Log.w(TAG, "Unknown focus change type: " + focusChange);
           // Early return.
           return;
+      }
+
+      handler.removeCallbacks(takeBack);
+      if (audioFocusState == AUDIO_FOCUS_STATE_LOSS_TRANSIENT_DUCK) {
+        Log.i(TAG, "Car: another app asked this one to duck (sound low)");
+        handler.postDelayed(takeBack, DUCK_TAKE_BACK_MS);
+      } else {
+        Log.i(TAG, "Car: audio focus change " + focusChange);
       }
 
       // Handle the internal state (change).

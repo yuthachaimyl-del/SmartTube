@@ -52,6 +52,12 @@ public class ChannelCardPresenter extends LongClickPresenter {
                 ContextCompat.getColor(context, R.color.card_selected_text_grey);
 
         updateDimensions(context);
+        // PiloTube (car): smaller cards when the grid was fitted to a split-screen pane
+        float cardFactor = GridFragmentHelper.cardFactor(parent);
+        if (cardFactor < 1.0f) {
+            mWidth = Math.round(mWidth * cardFactor);
+            mHeight = Math.round(mHeight * cardFactor);
+        }
 
         @SuppressLint("InflateParams")
         View container = LayoutInflater.from(context).inflate(R.layout.channel_card, null);

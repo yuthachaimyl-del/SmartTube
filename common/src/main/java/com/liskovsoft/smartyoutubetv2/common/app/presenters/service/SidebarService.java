@@ -306,6 +306,40 @@ public class SidebarService implements ProfileChangeListener {
         enableSection(MediaGroup.TYPE_SETTINGS, true);
 
         cleanupPinnedItems();
+
+        carSidebarOnce();
+    }
+
+    /**
+     * PiloTube (car), once per install: Music and Playlists right under Home; Kids, Sports, Live and Gaming removed.
+     * Section ids as in MediaGroup (5 music, 8 playlists, 13/17/19/7 kids/sports/live/gaming).
+     */
+    private void carSidebarOnce() {
+        android.content.SharedPreferences prefs = mContext.getSharedPreferences("pilotube_car", Context.MODE_PRIVATE);
+        if (prefs.getBoolean("sidebar_v1", false) || mPinnedItems == null) {
+            return;
+        }
+
+        Helpers.removeIf(mPinnedItems, item -> item != null && (item.sectionId == 13 || item.sectionId == 17 || item.sectionId == 19 || item.sectionId == 7));
+
+        Video music = takeSection(5);
+        Video playlists = takeSection(8);
+        int index = Math.max(0, Math.min(findPinnedItemIndex(0) + 1, mPinnedItems.size()));
+        mPinnedItems.add(index, music);
+        mPinnedItems.add(index + 1, playlists);
+
+        prefs.edit().putBoolean("sidebar_v1", true).apply();
+        persistState();
+    }
+
+    private Video takeSection(int sectionId) {
+        int index = findPinnedItemIndex(sectionId);
+        if (index != -1) {
+            return mPinnedItems.remove(index);
+        }
+        Video section = new Video();
+        section.sectionId = sectionId;
+        return section;
     }
 
     private void transferOldPinnedItems() {

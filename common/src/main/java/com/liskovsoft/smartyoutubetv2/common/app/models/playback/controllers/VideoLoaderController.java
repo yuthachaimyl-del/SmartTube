@@ -598,8 +598,9 @@ public class VideoLoaderController extends BasePlayerController {
         Video video = getVideo();
         if (video != null && video.finishOnEnded) {
             playbackMode = PlayerConstants.PLAYBACK_MODE_CLOSE;
-        } else if (video != null && video.belongsToShortsGroup() && getPlayerTweaksData().isLoopShortsEnabled()) {
-            playbackMode = PlayerConstants.PLAYBACK_MODE_ONE;
+        } else if (video != null && video.belongsToShortsGroup()) {
+            // PiloTube (car): a Short that ends goes on to the next Short instead of looping.
+            playbackMode = PlayerConstants.PLAYBACK_MODE_ALL;
         }
         return playbackMode;
     }

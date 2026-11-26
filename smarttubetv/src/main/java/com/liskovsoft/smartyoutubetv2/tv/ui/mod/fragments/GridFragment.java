@@ -174,6 +174,7 @@ public class GridFragment extends Fragment implements BrowseSupportFragment.Main
         mGridViewHolder = mGridPresenter.onCreateViewHolder(gridDock);
         gridDock.addView(mGridViewHolder.view);
         mGridViewHolder.getGridView().setOnChildLaidOutListener(mChildLaidOutListener);
+        com.liskovsoft.smartyoutubetv2.tv.ui.browse.video.GridFragmentHelper.fitColumnsToWidth(mGridPresenter, mGridViewHolder.getGridView()); // PiloTube (car)
 
         mSceneAfterEntranceTransition = TransitionHelper.createScene(gridDock, new Runnable() {
             @Override

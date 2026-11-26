@@ -252,6 +252,14 @@ public class SuggestionsController extends BasePlayerController {
 
         Observable<MediaItemMetadata> observable;
 
+        // PiloTube (car): a single song/video gets YouTube's own Mix (RD + videoId), so play keeps going like the YouTube app.
+        if (video.videoId != null && !video.isLive && !video.isRemote && !video.isShorts
+                && android.text.TextUtils.isEmpty(video.getPlaylistId()) && android.text.TextUtils.isEmpty(video.playlistParams)) {
+            video.playlistId = "RD" + video.videoId;
+            video.playlistIndex = 0;
+            Log.d(TAG, "PiloTube mix: " + video.playlistId);
+        }
+
         // NOTE: Load suggestions from mediaItem isn't robust. Because playlistId may be initialized from RemoteControlManager.
         // Video might be loaded from Channels section (has playlistParams)
         observable = mMediaItemService.getMetadataObserve(video.videoId, video.getPlaylistId(), video.playlistIndex, video.playlistParams);
@@ -740,9 +748,15 @@ public class SuggestionsController extends BasePlayerController {
 
         List<Video> videos = group.getVideos();
         boolean found = false;
+        // PiloTube (car): Shorts go on to the next one not seen before
+        boolean shorts = video.belongsToShortsGroup();
+        if (shorts) {
+            CarShortsSeen.markSeen(getContext(), video.videoId);
+        }
 
         for (Video current : videos) {
-            if (found && current.hasVideo() && !current.isUpcoming) {
+            if (found && current.hasVideo() && !current.isUpcoming
+                    && !(shorts && CarShortsSeen.isSeen(getContext(), current.videoId))) {
                 mNextRetryCount = 0;
                 mNextSectionVideo = current;
                 getPlayer().setNextTitle(mNextSectionVideo);
@@ -754,7 +768,8 @@ public class SuggestionsController extends BasePlayerController {
             }
         }
 
-        if (mNextRetryCount > 0) {
+        // Shorts: a loaded page may be all seen already, so try a few more pages
+        if (mNextRetryCount >= (shorts ? 4 : 1)) {
             mNextRetryCount = 0;
         } else {
             continueGroup(group, continuation -> findNextSectionVideoIfNeeded(video), getPlayer().isSuggestionsShown());

@@ -66,6 +66,12 @@ public class VideoCardPresenter extends LongClickPresenter {
         float cardTextScrollSpeed = getCardTextScrollSpeed(context);
 
         updateDimensions(context);
+        // PiloTube (car): smaller cards when the grid was fitted to a split-screen pane
+        float cardFactor = GridFragmentHelper.cardFactor(parent);
+        if (cardFactor < 1.0f) {
+            mWidth = Math.round(mWidth * cardFactor);
+            mHeight = Math.round(mHeight * cardFactor);
+        }
 
         ComplexImageCardView cardView = new ComplexImageCardView(context) {
             @Override

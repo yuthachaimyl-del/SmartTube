@@ -203,6 +203,17 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
         return mRowsAdapter.size() == 0;
     }
 
+    /** PiloTube (car): a "Mix" row of the Home section (e.g. "My Mix", "Mixed for you", "มิกซ์ของฉัน"). */
+    private static boolean isHomeMixRow(VideoGroup group) {
+        String title = group.getTitle();
+        if (title == null || group.getSection() == null
+                || group.getSection().getId() != com.liskovsoft.mediaserviceinterfaces.data.MediaGroup.TYPE_HOME) {
+            return false;
+        }
+        String t = title.toLowerCase();
+        return t.contains("mix") || t.contains("มิกซ์") || t.contains("มิกซ์");
+    }
+
     @Override
     public void update(VideoGroup group) {
         if (isComputingLayout(group)) {
@@ -259,7 +270,10 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
 
             ListRow row = new ListRow(rowHeader, videoGroupAdapter);
 
-            if (group.getPosition() == -1 || group.getPosition() > mRowsAdapter.size()) {
+            if (isHomeMixRow(group)) {
+                // PiloTube (car): the music Mix row goes on top of Home, easy to reach while driving
+                mRowsAdapter.add(mChannelHeaderCallback != null ? Math.min(1, mRowsAdapter.size()) : 0, row);
+            } else if (group.getPosition() == -1 || group.getPosition() > mRowsAdapter.size()) {
                 mRowsAdapter.add(row);
             } else {
                 mRowsAdapter.add(group.getPosition(), row);
