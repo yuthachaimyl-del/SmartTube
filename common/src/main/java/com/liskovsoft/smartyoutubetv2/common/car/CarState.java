@@ -29,13 +29,13 @@ public final class CarState {
         return System.currentTimeMillis() < sDialogArmUntil;
     }
 
-    /** Chat and comments need the full dialog: those stay on the main screen. */
+    /** The live chat overlay stays on the main screen; comments have their own list on the second screen. */
     public static boolean canShowOnSink(List<OptionCategory> categories) {
         if (categories == null || categories.isEmpty()) {
             return false;
         }
         for (OptionCategory c : categories) {
-            if (c == null || c.type == OptionCategory.TYPE_CHAT || c.type == OptionCategory.TYPE_COMMENTS) {
+            if (c == null || c.type == OptionCategory.TYPE_CHAT) {
                 return false;
             }
         }

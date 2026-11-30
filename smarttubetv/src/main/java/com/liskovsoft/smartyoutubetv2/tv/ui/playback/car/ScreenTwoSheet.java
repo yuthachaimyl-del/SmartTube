@@ -21,6 +21,9 @@ import android.widget.TextView;
 import androidx.leanback.widget.Action;
 import androidx.leanback.widget.PlaybackControlsRow;
 
+import com.liskovsoft.mediaserviceinterfaces.data.CommentGroup;
+import com.liskovsoft.mediaserviceinterfaces.data.CommentItem;
+import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.CommentsReceiver;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionCategory;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionItem;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.UiOptionItem;
@@ -59,7 +62,22 @@ final class ScreenTwoSheet implements CarState.DialogSink {
             this.categories = categories;
             this.category = category;
         }
+
+        // comments page: its list stays while a reply page is open on top
+        LinearLayout commentsBox;
+        TextView commentsFooter;
+        CommentsReceiver receiver;
+        CommentGroup group;
+        final List<CommentItem> comments = new ArrayList<>();
+        boolean loading;
+        int scrollY;
+
+        boolean isComments() {
+            return category != null && category.type == OptionCategory.TYPE_COMMENTS;
+        }
     }
+
+    private Page mRendered;
 
     private final Context mCtx;
     private final Host mHost;
@@ -115,6 +133,7 @@ final class ScreenTwoSheet implements CarState.DialogSink {
         mBody.setPadding(dp(14), 0, dp(14), 0);
         mScroll.addView(mBody, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(mScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        mScroll.getViewTreeObserver().addOnScrollChangedListener(this::onScrolled);
 
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER);
@@ -153,6 +172,10 @@ final class ScreenTwoSheet implements CarState.DialogSink {
 
     /** The player buttons page (same buttons as the main screen). */
     void openActions() {
+        for (Page p : mPages) {
+            dropPage(p);
+        }
+        mRendered = null;
         mPages.clear();
         mPages.add(new Page(PAGE_ACTIONS, "ตัวเลือกวิดีโอ", null, null));
         mVersion++;
@@ -162,6 +185,9 @@ final class ScreenTwoSheet implements CarState.DialogSink {
 
     void release() {
         mHandler.removeCallbacksAndMessages(null);
+        for (Page p : mPages) {
+            dropPage(p);
+        }
         if (isOpen()) {
             dialogClosed();
         }
@@ -192,6 +218,14 @@ final class ScreenTwoSheet implements CarState.DialogSink {
         if (categories != null && categories.size() == 1 && isList(categories.get(0))) {
             OptionCategory c = categories.get(0);
             mPages.set(mPages.size() - 1, new Page(PAGE_DIALOG, title != null ? title : c.title, categories, c));
+        } else if (categories != null && categories.size() == 1 && categories.get(0) != null
+                && categories.get(0).type == OptionCategory.TYPE_COMMENTS) {
+            boolean reply = false;
+            for (Page p : mPages) {
+                reply |= p.isComments();
+            }
+            mPages.set(mPages.size() - 1, new Page(PAGE_DIALOG, reply ? "การตอบกลับ" : "ความคิดเห็น", categories,
+                    categories.get(0)));
         }
         render();
     }
@@ -213,8 +247,20 @@ final class ScreenTwoSheet implements CarState.DialogSink {
         hideAll();
     }
 
+    /** A comments page is gone: its list stops getting comments. */
+    private static void dropPage(Page p) {
+        if (p != null && p.receiver != null) {
+            p.receiver.setCallback(null);
+            p.receiver = null;
+        }
+    }
+
     private void hideAll() {
         boolean wasDialog = isOpen();
+        for (Page p : mPages) {
+            dropPage(p);
+        }
+        mRendered = null;
         mPages.clear();
         mVersion++;
         mScrim.setVisibility(View.GONE);
@@ -238,7 +284,11 @@ final class ScreenTwoSheet implements CarState.DialogSink {
             return;
         }
         boolean wasDialog = isOpen();
-        mPages.remove(mPages.size() - 1);
+        Page gone = mPages.remove(mPages.size() - 1);
+        dropPage(gone);
+        if (gone == mRendered) {
+            mRendered = null;
+        }
         mVersion++;
         if (mPages.isEmpty()) {
             mScrim.setVisibility(View.GONE);
@@ -260,13 +310,24 @@ final class ScreenTwoSheet implements CarState.DialogSink {
     }
 
     private void render() {
+        if (mRendered != null) {
+            mRendered.scrollY = mScroll.getScrollY();
+        }
         mBody.removeAllViews();
+        mRendered = null;
         if (mPages.isEmpty()) {
             return;
         }
         Page p = mPages.get(mPages.size() - 1);
+        mRendered = p;
         mTitle.setText(p.title != null ? p.title : "");
         mBack.setVisibility(mPages.size() > 1 ? View.VISIBLE : View.INVISIBLE);
+        if (p.isComments()) {
+            renderComments(p);
+            final int y = p.scrollY;
+            mScroll.post(() -> mScroll.scrollTo(0, y));
+            return;
+        }
         if (p.kind == PAGE_ACTIONS) {
             renderActions();
         } else if (p.category != null) {
@@ -277,6 +338,232 @@ final class ScreenTwoSheet implements CarState.DialogSink {
             }
         }
         mScroll.scrollTo(0, 0);
+    }
+
+    // ---- comments (opened from this screen: shown here, not on the main screen)
+
+    /** Comments text size on the second screen (asked: 150 %). */
+    private static final float CM = 1.5f;
+
+    private void renderComments(Page p) {
+        if (p.commentsBox == null) {
+            buildComments(p);
+        } else if (p.loading && p.group != null) {
+            p.loading = false; // a reply page took over the loading: tap "ดูเพิ่ม" / scroll to go on
+            updateFooter(p);
+        }
+        ViewGroup parent = (ViewGroup) p.commentsBox.getParent();
+        if (parent != null) {
+            parent.removeView(p.commentsBox);
+        }
+        mBody.addView(p.commentsBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void buildComments(Page p) {
+        LinearLayout box = new LinearLayout(mCtx);
+        box.setOrientation(LinearLayout.VERTICAL);
+        TextView footer = text("กำลังโหลด…", 19 * CM, 0xFFAAAAAA);
+        footer.setGravity(Gravity.CENTER);
+        footer.setPadding(0, dp(18), 0, dp(18));
+        footer.setOnClickListener(v -> loadMore(p));
+        box.addView(footer, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        p.commentsBox = box;
+        p.commentsFooter = footer;
+        OptionItem item = p.category.options != null && !p.category.options.isEmpty() ? p.category.options.get(0) : null;
+        CommentsReceiver receiver = item != null ? item.getCommentsReceiver() : null;
+        if (receiver == null) {
+            footer.setText("ไม่มีความคิดเห็น");
+            return;
+        }
+        p.receiver = receiver;
+        p.loading = true;
+        receiver.setCallback(new CommentsReceiver.Callback() {
+            @Override
+            public void onCommentGroup(CommentGroup group) {
+                mHandler.post(() -> addGroup(p, group));
+            }
+
+            @Override
+            public void onBackup(CommentsReceiver.Backup backup) {
+                mHandler.post(() -> {
+                    if (backup instanceof com.liskovsoft.smartyoutubetv2.tv.ui.dialogs.other.CommentsPreferenceDialogFragment.CommentsBackup) {
+                        com.liskovsoft.smartyoutubetv2.tv.ui.dialogs.other.CommentsPreferenceDialogFragment.CommentsBackup b =
+                                (com.liskovsoft.smartyoutubetv2.tv.ui.dialogs.other.CommentsPreferenceDialogFragment.CommentsBackup) backup;
+                        p.loading = false;
+                        for (CommentItem c : b.comments()) {
+                            addComment(p, c);
+                        }
+                        p.group = b.currentGroup;
+                        updateFooter(p);
+                    } else {
+                        addGroup(p, null);
+                    }
+                });
+            }
+
+            @Override
+            public void onSync(CommentItem c) {
+                mHandler.post(() -> syncComment(p, c));
+            }
+        });
+        receiver.onStart();
+    }
+
+    private void addGroup(Page p, CommentGroup group) {
+        if (p.receiver == null) {
+            return; // the page was closed
+        }
+        p.loading = false;
+        if (group != null && group.getComments() != null) {
+            for (CommentItem c : group.getComments()) {
+                addComment(p, c);
+            }
+            p.group = group;
+        }
+        updateFooter(p);
+        // a short list that can go on (e.g. a few replies): load the rest right away
+        if (group != null && p.comments.size() <= 10 && group.getNextCommentsKey() != null) {
+            loadMore(p);
+        }
+    }
+
+    private void addComment(Page p, CommentItem c) {
+        if (c == null || (c.getMessage() == null && c.getAuthorName() == null)) {
+            return;
+        }
+        p.comments.add(c);
+        p.commentsBox.addView(commentRow(p, c), p.commentsBox.getChildCount() - 1); // the footer stays last
+    }
+
+    private void syncComment(Page p, CommentItem c) {
+        if (c == null || c.getId() == null || p.commentsBox == null) {
+            return;
+        }
+        for (int i = 0; i < p.comments.size(); i++) {
+            if (c.getId().equals(p.comments.get(i).getId())) {
+                p.comments.set(i, c);
+                p.commentsBox.removeViewAt(i);
+                p.commentsBox.addView(commentRow(p, c), i);
+                return;
+            }
+        }
+    }
+
+    private void updateFooter(Page p) {
+        TextView f = p.commentsFooter;
+        if (f == null) {
+            return;
+        }
+        boolean more = p.group != null && p.group.getNextCommentsKey() != null;
+        if (p.loading) {
+            f.setText("กำลังโหลด…");
+            f.setVisibility(View.VISIBLE);
+        } else if (more) {
+            f.setText("ดูเพิ่ม  ⌄");
+            f.setVisibility(View.VISIBLE);
+        } else if (p.comments.isEmpty()) {
+            f.setText("ไม่มีความคิดเห็น");
+            f.setVisibility(View.VISIBLE);
+        } else {
+            f.setVisibility(View.GONE);
+        }
+    }
+
+    private void loadMore(Page p) {
+        if (p.loading || p.receiver == null || p.group == null || p.group.getNextCommentsKey() == null) {
+            return;
+        }
+        p.loading = true;
+        updateFooter(p);
+        p.receiver.onLoadMore(p.group);
+    }
+
+    /** Scrolled near the end of the comments: load the next ones. */
+    private void onScrolled() {
+        Page p = mRendered;
+        if (p == null || !p.isComments() || mScroll.getChildCount() == 0) {
+            return;
+        }
+        int left = mScroll.getChildAt(0).getBottom() - (mScroll.getScrollY() + mScroll.getHeight());
+        if (left < dp(500)) {
+            loadMore(p);
+        }
+    }
+
+    private View commentRow(Page p, CommentItem c) {
+        LinearLayout r = new LinearLayout(mCtx);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setPadding(dp(10), dp(12 * CM), dp(10), dp(12 * CM));
+        android.graphics.drawable.StateListDrawable s = new android.graphics.drawable.StateListDrawable();
+        GradientDrawable pressed = new GradientDrawable();
+        pressed.setCornerRadius(dp(10));
+        pressed.setColor(0x33FFFFFF);
+        s.addState(new int[] {android.R.attr.state_pressed}, pressed);
+        r.setBackground(s);
+
+        ImageView avatar = new ImageView(mCtx);
+        GradientDrawable ph = new GradientDrawable();
+        ph.setShape(GradientDrawable.OVAL);
+        ph.setColor(0xFF3A3F4F);
+        avatar.setBackground(ph);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(dp(48 * CM), dp(48 * CM));
+        alp.rightMargin = dp(14 * CM);
+        r.addView(avatar, alp);
+        if (c.getAuthorPhoto() != null) {
+            try {
+                com.bumptech.glide.Glide.with(mCtx.getApplicationContext()).load(c.getAuthorPhoto()).circleCrop().into(avatar);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        LinearLayout texts = new LinearLayout(mCtx);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        StringBuilder head = new StringBuilder();
+        appendPart(head, c.getAuthorName());
+        appendPart(head, c.getPublishedDate());
+        appendPart(head, c.getLikeCount() != null ? "👍 " + c.getLikeCount() : null);
+        appendPart(head, c.isLiked() ? "คุณถูกใจแล้ว" : null);
+        TextView h = text(head, 16 * CM, 0xFFB8BCC8);
+        h.setTypeface(Typeface.DEFAULT_BOLD);
+        texts.addView(h);
+        if (c.getMessage() != null) {
+            TextView m = text(c.getMessage(), 19 * CM, Color.WHITE);
+            m.setPadding(0, dp(4 * CM), 0, 0);
+            m.setLineSpacing(0, 1.1f);
+            texts.addView(m);
+        }
+        boolean replies = !c.isEmpty() && c.getNestedCommentsKey() != null;
+        if (replies) {
+            TextView rp = text("💬 " + (c.getReplyCount() != null ? c.getReplyCount() : "ดูการตอบกลับ"), 16 * CM, 0xFF6EA8FF);
+            rp.setPadding(0, dp(6 * CM), 0, 0);
+            texts.addView(rp);
+        }
+        r.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+        r.setOnClickListener(v -> {
+            if (replies && p.receiver != null) {
+                p.receiver.onCommentClicked(c); // the replies open as a new page here
+            }
+        });
+        r.setOnLongClickListener(v -> {
+            if (p.receiver != null && c.getNestedCommentsKey() != null) {
+                p.receiver.onCommentLongClicked(c); // like / unlike
+            }
+            return true;
+        });
+        return r;
+    }
+
+    private static void appendPart(StringBuilder sb, CharSequence part) {
+        if (part == null || part.length() == 0) {
+            return;
+        }
+        if (sb.length() > 0) {
+            sb.append("  •  ");
+        }
+        sb.append(part);
     }
 
     // the main screen's player buttons as big tiles

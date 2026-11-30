@@ -35,11 +35,25 @@ public class CommentsPreferenceDialogFragment extends LeanbackPreferenceDialogFr
     private List<ChatItemMessage> mBackupMessages;
     private ChatItemMessage mFocusedMessage;
 
-    private static class CommentsBackup implements Backup {
+    public static class CommentsBackup implements Backup {
         public CommentsBackup(List<ChatItemMessage> backupMessages, ChatItemMessage focusedMessage, CommentGroup currentGroup) {
             this.backupMessages = backupMessages;
             this.focusedMessage = focusedMessage;
             this.currentGroup = currentGroup;
+        }
+
+        /** Car build: the comments in the order they came (the second screen's list). */
+        public java.util.List<CommentItem> comments() {
+            java.util.List<CommentItem> out = new java.util.ArrayList<>();
+            if (backupMessages != null) {
+                for (int i = backupMessages.size() - 1; i >= 0; i--) {
+                    ChatItemMessage m = backupMessages.get(i);
+                    if (m != null && m.getCommentItem() != null) {
+                        out.add(m.getCommentItem());
+                    }
+                }
+            }
+            return out;
         }
 
         public final List<ChatItemMessage> backupMessages;

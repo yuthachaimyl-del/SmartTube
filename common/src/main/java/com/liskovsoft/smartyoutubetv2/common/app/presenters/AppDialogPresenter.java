@@ -134,7 +134,9 @@ public class AppDialogPresenter extends BasePresenter<AppDialogView> {
             resetData();
             mExternal = true;
             sink.show(mBackupTitle, mBackupCategories, this::onExternalClosed);
-            Utils.runMyCallbacks(mOnStart);
+            if (!isTypeComments()) { // comments on the second screen: the main screen's video keeps its size
+                Utils.runMyCallbacks(mOnStart);
+            }
             setupTimeout();
             return;
         }
