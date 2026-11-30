@@ -456,6 +456,17 @@ final class ScreenTwoControls {
         mHandler.removeCallbacksAndMessages(null);
     }
 
+    /** Comments open on the right: the controls stay over the video on the left (0 = full width). */
+    void setRightInset(int px) {
+        for (View v : new View[] {mPanel, mTop}) {
+            ViewGroup.LayoutParams p = v.getLayoutParams();
+            if (p instanceof FrameLayout.LayoutParams && ((FrameLayout.LayoutParams) p).rightMargin != px) {
+                ((FrameLayout.LayoutParams) p).rightMargin = px;
+                v.setLayoutParams(p);
+            }
+        }
+    }
+
     private void update() {
         SimpleExoPlayer p = mPlayer.get();
         if (p == null) {

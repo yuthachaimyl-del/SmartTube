@@ -837,6 +837,12 @@ public final class DualScreen {
                         mMenu.startSearch();
                     }
                 }
+                @Override public void setVideoArea(android.graphics.Rect area) {
+                    ScreenTwoUi.this.setVideoArea(area);
+                    if (mControls != null && mRootView != null) {
+                        mControls.setRightInset(area == null ? 0 : Math.max(0, mRootView.getWidth() - area.right));
+                    }
+                }
             });
             com.liskovsoft.smartyoutubetv2.common.car.CarState.sDialogSink = mSheet;
             mControls.showFor(); // show once so it's clear the second screen can be touched

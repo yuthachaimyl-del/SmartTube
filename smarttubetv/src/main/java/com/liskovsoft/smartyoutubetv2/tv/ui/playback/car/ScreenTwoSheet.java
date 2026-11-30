@@ -44,6 +44,8 @@ final class ScreenTwoSheet implements CarState.DialogSink {
         void longClick(Action action);
         void openChannel();
         void openSearch();
+        /** Where the video goes while comments are open (pixels in the root); null = full screen again. */
+        void setVideoArea(android.graphics.Rect area);
     }
 
     private static final int PAGE_ACTIONS = 0;
@@ -137,19 +139,66 @@ final class ScreenTwoSheet implements CarState.DialogSink {
 
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER);
+        mCard = card;
         mScrim.addView(card, cardLp);
         root.addView(mScrim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int w = r - l, h = b - t;
-            int cw = Math.min(w - dp(32), Math.max(dp(560), Math.round(w * 0.62f)));
-            int ch = h - dp(40);
-            if (cardLp.width != cw || cardLp.height != ch) {
-                cardLp.width = cw;
-                cardLp.height = ch;
-                card.post(() -> card.setLayoutParams(cardLp));
+            if (r - l != mRootW || b - t != mRootH) {
+                mRootW = r - l;
+                mRootH = b - t;
+                v.post(this::applyLayout);
             }
         });
+    }
+
+    private final LinearLayout mCard;
+    private int mRootW, mRootH;
+    private boolean mSide; // comments: list on the right, the video on the left
+
+    /**
+     * Comments sit on the right and the video moves to the left, so neither covers the other.
+     * Other dialogs keep the centered card over the dimmed video.
+     */
+    private void applyLayout() {
+        boolean side = false;
+        if (isShown()) {
+            for (Page p : mPages) {
+                side |= p.isComments();
+            }
+        }
+        int w = mRootW, h = mRootH;
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mCard.getLayoutParams();
+        FrameLayout.LayoutParams slp = (FrameLayout.LayoutParams) mScrim.getLayoutParams();
+        if (side) {
+            int cw = Math.min(w - dp(200), Math.max(dp(620), Math.round(w * 0.46f)));
+            lp.width = cw;
+            lp.height = h - dp(16);
+            lp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+            lp.rightMargin = dp(8);
+            // only the right part: the video on the left stays visible and can still be touched
+            slp.width = cw + dp(16);
+            slp.gravity = Gravity.END;
+            mScrim.setBackgroundColor(Color.TRANSPARENT);
+            mHost.setVideoArea(new android.graphics.Rect(0, 0, w - cw - dp(16), h));
+        } else {
+            lp.width = Math.min(w - dp(32), Math.max(dp(560), Math.round(w * 0.62f)));
+            lp.height = h - dp(40);
+            lp.gravity = Gravity.CENTER;
+            lp.rightMargin = 0;
+            slp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            slp.gravity = Gravity.NO_GRAVITY;
+            mScrim.setBackgroundColor(0x99000000);
+            if (mSide) {
+                mHost.setVideoArea(null);
+            }
+        }
+        mSide = side;
+        mCard.setLayoutParams(lp);
+        mScrim.setLayoutParams(slp);
     }
 
     private int dp(float v) {
@@ -265,6 +314,7 @@ final class ScreenTwoSheet implements CarState.DialogSink {
         mVersion++;
         mScrim.setVisibility(View.GONE);
         mBody.removeAllViews();
+        applyLayout();
         if (wasDialog) {
             dialogClosed();
         }
@@ -293,6 +343,7 @@ final class ScreenTwoSheet implements CarState.DialogSink {
         if (mPages.isEmpty()) {
             mScrim.setVisibility(View.GONE);
             mBody.removeAllViews();
+            applyLayout();
             if (wasDialog) {
                 dialogClosed();
             }
@@ -320,6 +371,7 @@ final class ScreenTwoSheet implements CarState.DialogSink {
         }
         Page p = mPages.get(mPages.size() - 1);
         mRendered = p;
+        applyLayout();
         mTitle.setText(p.title != null ? p.title : "");
         mBack.setVisibility(mPages.size() > 1 ? View.VISIBLE : View.INVISIBLE);
         if (p.isComments()) {
@@ -342,8 +394,8 @@ final class ScreenTwoSheet implements CarState.DialogSink {
 
     // ---- comments (opened from this screen: shown here, not on the main screen)
 
-    /** Comments text size on the second screen (asked: 150 %). */
-    private static final float CM = 1.5f;
+    /** Comments text on the second screen: as big as the main screen's comments (measured on the car: ~36 px). */
+    private static final float CM = 1.9f;
 
     private void renderComments(Page p) {
         if (p.commentsBox == null) {
@@ -508,7 +560,7 @@ final class ScreenTwoSheet implements CarState.DialogSink {
         ph.setShape(GradientDrawable.OVAL);
         ph.setColor(0xFF3A3F4F);
         avatar.setBackground(ph);
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(dp(48 * CM), dp(48 * CM));
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(dp(40 * CM), dp(40 * CM));
         alp.rightMargin = dp(14 * CM);
         r.addView(avatar, alp);
         if (c.getAuthorPhoto() != null) {
@@ -525,7 +577,7 @@ final class ScreenTwoSheet implements CarState.DialogSink {
         appendPart(head, c.getPublishedDate());
         appendPart(head, c.getLikeCount() != null ? "👍 " + c.getLikeCount() : null);
         appendPart(head, c.isLiked() ? "คุณถูกใจแล้ว" : null);
-        TextView h = text(head, 16 * CM, 0xFFB8BCC8);
+        TextView h = text(head, 18 * CM, 0xFFB8BCC8);
         h.setTypeface(Typeface.DEFAULT_BOLD);
         texts.addView(h);
         if (c.getMessage() != null) {
@@ -536,7 +588,7 @@ final class ScreenTwoSheet implements CarState.DialogSink {
         }
         boolean replies = !c.isEmpty() && c.getNestedCommentsKey() != null;
         if (replies) {
-            TextView rp = text("💬 " + (c.getReplyCount() != null ? c.getReplyCount() : "ดูการตอบกลับ"), 16 * CM, 0xFF6EA8FF);
+            TextView rp = text("💬 " + (c.getReplyCount() != null ? c.getReplyCount() : "ดูการตอบกลับ"), 17 * CM, 0xFF6EA8FF);
             rp.setPadding(0, dp(6 * CM), 0, 0);
             texts.addView(rp);
         }
