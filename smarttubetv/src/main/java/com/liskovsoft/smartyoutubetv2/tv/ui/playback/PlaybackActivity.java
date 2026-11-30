@@ -70,10 +70,13 @@ public class PlaybackActivity extends LeanbackActivity {
         return super.dispatchKeyEvent(event);
     }
 
+    /** Car build: size of the player's controls against the rest of the app, when the player fills the screen. */
+    public static final float CAR_PLAYER_FACTOR = 0.72f;
+
     /** Car build: smaller player controls so the video and the suggestions stay visible. */
     @Override
     protected float getCarDensityFactor(android.content.Context base, android.content.res.Configuration c) {
-        float factor = 0.72f;
+        float factor = CAR_PLAYER_FACTOR;
         try {
             // split-screen: shrink further with the window so the controls still fit
             float windowWidth = c.screenWidthDp * c.densityDpi / 160f;

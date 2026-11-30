@@ -24,6 +24,7 @@ import com.google.android.exoplayer2.SimpleExoPlayer;
 import com.google.android.exoplayer2.ext.leanback.LeanbackPlayerAdapter;
 import com.google.android.exoplayer2.ui.AspectRatioFrameLayout;
 import com.google.android.exoplayer2.video.VideoListener;
+import com.liskovsoft.smartyoutubetv2.common.car.CarLog;
 
 /**
  * Car build: play the video on the second screen while the main screen keeps the controls
@@ -31,6 +32,7 @@ import com.google.android.exoplayer2.video.VideoListener;
  * Stays on for the next videos until it is switched off.
  */
 public final class DualScreen {
+    private static final String TAG = "DualScreen";
     private static boolean sEnabled;
 
     /** What the second screen can pick from (same lists as the main screen). */
@@ -83,6 +85,7 @@ public final class DualScreen {
         mActivity = activity;
         mRoot = fragmentRoot;
         mMainVideo = mainVideo;
+        CarLog.init(activity);
         addButton();
         addPlaceholder();
     }
@@ -207,6 +210,9 @@ public final class DualScreen {
             mPlayer.removeVideoListener(mVideoListener);
         }
         mPlayer = player;
+        if (mShowing) {
+            CarLog.i(TAG, player != null ? "new player" : "player released");
+        }
         if (mPlayer != null) {
             mPlayer.addVideoListener(mVideoListener);
             Surface override = LeanbackPlayerAdapter.sOverrideSurface;
@@ -259,7 +265,10 @@ public final class DualScreen {
         return null;
     }
 
-    /** Keeps both screens drawn: (re)attaches a screen whose surface isn't in the mirror yet. */
+    /**
+     * Keeps both screens drawn: (re)attaches a screen whose surface isn't in the mirror yet, and one that is in it
+     * but stopped getting pictures while the other screen goes on (it showed a frozen picture until the next video).
+     */
     private final Runnable mWatchdog = new Runnable() {
         @Override
         public void run() {
@@ -267,24 +276,42 @@ public final class DualScreen {
                 return;
             }
             boolean missing = false;
+            long now = android.os.SystemClock.uptimeMillis();
+            boolean flowing = now - mMirror.lastFrameAt() < 700; // the decoder is delivering pictures right now
             Surface main = mainSurface();
+            Surface second = mPresentationTarget != null && mPresentationTarget.isValid() ? mPresentationTarget : null;
+            if (flowing && stuck(main, now)) {
+                CarLog.i(TAG, "main screen got no picture for " + (now - mMirror.lastDrawn(main)) + " ms: attaching it again");
+                mMirror.removeTarget(main);
+            }
+            if (flowing && stuck(second, now)) {
+                CarLog.i(TAG, "second screen got no picture for " + (now - mMirror.lastDrawn(second)) + " ms: attaching it again");
+                mMirror.removeTarget(second);
+            }
             if (main != null && !mMirror.hasTarget(main)) {
                 mMainTarget = main;
-                mMirror.addTarget(main);
+                mMirror.addTarget(main, "main");
                 missing = true;
             }
-            if (mPresentationTarget != null && mPresentationTarget.isValid() && !mMirror.hasTarget(mPresentationTarget)) {
-                mMirror.addTarget(mPresentationTarget);
+            if (second != null && !mMirror.hasTarget(second)) {
+                mMirror.addTarget(second, "second");
                 missing = true;
             }
             Surface input = mMirror.getInputSurface();
             if (input != null && LeanbackPlayerAdapter.sOverrideSurface != input) {
+                CarLog.i(TAG, "the player's picture was pointed away from the mirror: pointing it back");
                 LeanbackPlayerAdapter.sOverrideSurface = input;
                 bindSurface(input);
             }
             mMainVideo.postDelayed(this, missing ? 300 : 1000);
         }
     };
+
+    /** In the mirror, but no picture went out to it for two seconds. */
+    private boolean stuck(Surface s, long now) {
+        long drawn = s == null || mMirror == null ? 0 : mMirror.lastDrawn(s);
+        return drawn != 0 && now - drawn > 2000;
+    }
 
     private void startMirror(Surface presentation) {
         mPresentationTarget = presentation;
@@ -299,14 +326,20 @@ public final class DualScreen {
         mSecondOnly = false;
         mPlaceholder.setVisibility(View.GONE); // the main screen keeps its own picture until the mirror is up
         final int gen = ++mMirrorGen;
+        CarLog.i(TAG, "mirror starting");
         new MirrorRenderer((renderer, ok) -> {
             if (gen != mMirrorGen || !mShowing || mPresentationTarget == null
                     || !mPresentationTarget.isValid()) {
+                CarLog.i(TAG, "mirror ready too late (screen 2 was switched off or changed meanwhile): dropped");
                 renderer.release(); // switched off meanwhile
+                if (gen == mMirrorGen) {
+                    mMirrorStarting = false; // or the next start would wait for this one for ever
+                }
                 return;
             }
             mMirrorStarting = false;
             if (!ok) { // no OpenGL: second screen only
+                CarLog.i(TAG, "no OpenGL: video on screen 2 only");
                 renderer.release();
                 sMirroring = false;
                 mSecondOnly = true;
@@ -324,7 +357,7 @@ public final class DualScreen {
         Surface input = mMirror.getInputSurface();
         sMirroring = true;
         mSecondOnly = false;
-        mMirror.addTarget(mPresentationTarget);
+        mMirror.addTarget(mPresentationTarget, "second");
         LeanbackPlayerAdapter.sOverrideSurface = input;
         bindSurface(input); // the decoder lets go of the main surface here...
         if (!mMainCallbackAdded && mMainVideo instanceof SurfaceView) {
@@ -332,8 +365,14 @@ public final class DualScreen {
             ((SurfaceView) mMainVideo).getHolder().addCallback(new SurfaceHolder.Callback() {
                 @Override public void surfaceCreated(SurfaceHolder h) {
                     if (mMirror != null && sMirroring) {
+                        // A surface that comes back is a new one behind the same object: what the mirror
+                        // still holds for it (if its going away was missed) draws nowhere. Start clean.
+                        if (mMirror.hasTarget(h.getSurface())) {
+                            CarLog.i(TAG, "main picture came back while the mirror still held the old one: replacing it");
+                            mMirror.removeTarget(h.getSurface());
+                        }
                         mMainTarget = h.getSurface();
-                        mMirror.addTarget(mMainTarget);
+                        mMirror.addTarget(mMainTarget, "main");
                     }
                 }
                 @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) { }
@@ -353,6 +392,9 @@ public final class DualScreen {
 
     /** Video back to the main screen only. Call with sOverrideSurface already cleared. */
     private void stopMirror() {
+        if (mMirror != null || mMirrorStarting) {
+            CarLog.i(TAG, "mirror stopped");
+        }
         mMirrorGen++;
         mMirrorStarting = false;
         sMirroring = false;
@@ -408,8 +450,8 @@ public final class DualScreen {
         sCurrent = this;
         android.util.DisplayMetrics m = new android.util.DisplayMetrics();
         display.getRealMetrics(m);
-        android.util.Log.i("DualScreen", "screen 2: " + display.getName() + "  " + m.widthPixels + "x"
-                + m.heightPixels + "  " + m.densityDpi + "dpi");
+        CarLog.i(TAG, "screen 2 on: " + display.getName() + "  " + m.widthPixels + "x" + m.heightPixels + "  "
+                + m.densityDpi + "dpi" + (mActivity.isInMultiWindowMode() ? "  (main screen is split: a window there)" : ""));
         // Split screen: Android puts a new app screen into the other half of the MAIN screen
         // instead of on the second display. Use a window on the second display then.
         if (mActivity.isInMultiWindowMode()) {
@@ -433,6 +475,7 @@ public final class DualScreen {
     }
 
     private void showPresentation(Display display) {
+        CarLog.i(TAG, "screen 2: showing the video in a window there");
         try {
             mPresentation = new VideoPresentation(mActivity, display);
             mPresentation.show();
@@ -452,6 +495,7 @@ public final class DualScreen {
         }
         int shownOn = a.getWindowManager().getDefaultDisplay().getDisplayId();
         if (shownOn != mTargetDisplayId) {
+            CarLog.i(TAG, "the app screen opened on screen " + shownOn + ", not " + mTargetDisplayId + ": a window instead");
             // the system opened it somewhere else (e.g. the main screen): a window on the second display instead
             mMainVideo.removeCallbacks(mActivityTimeout);
             Display d = secondDisplay();
@@ -467,6 +511,7 @@ public final class DualScreen {
         mMainVideo.removeCallbacks(mActivityTimeout);
         mScreenActivity = a;
         mUi = new ScreenTwoUi();
+        CarLog.i(TAG, "screen 2: app screen is up");
         return mUi;
     }
 
@@ -485,6 +530,7 @@ public final class DualScreen {
             mUi.release();
             mUi = null;
         }
+        CarLog.i(TAG, "screen 2: its app screen went away" + (mShowing ? ": switching screen 2 off" : ""));
         if (mShowing) {        // closed from the second screen: switch "จอ 2" off
             LeanbackPlayerAdapter.sOverrideSurface = null;
             stopMirror();
@@ -498,6 +544,7 @@ public final class DualScreen {
     private void hide() {
         com.liskovsoft.smartyoutubetv2.common.car.CarPlaybackMonitor.noteUiChange(); // the video moves: a few dropped frames are normal
         mShowing = false;
+        CarLog.i(TAG, "screen 2 off");
         mMainVideo.removeCallbacks(mActivityTimeout);
         LeanbackPlayerAdapter.sOverrideSurface = null;
         stopMirror(); // also gives the video back to the main screen
@@ -804,6 +851,7 @@ public final class DualScreen {
             sv.getHolder().addCallback(new SurfaceHolder.Callback() {
                 @Override
                 public void surfaceCreated(SurfaceHolder holder) {
+                    CarLog.i(TAG, "screen 2: its picture is ready");
                     startMirror(holder.getSurface());
                 }
 
@@ -813,6 +861,7 @@ public final class DualScreen {
 
                 @Override
                 public void surfaceDestroyed(SurfaceHolder holder) {
+                    CarLog.i(TAG, "screen 2: its picture went away");
                     if (holder.getSurface() == mPresentationTarget || LeanbackPlayerAdapter.sOverrideSurface == holder.getSurface()) {
                         LeanbackPlayerAdapter.sOverrideSurface = null;
                         stopMirror(); // also gives the video back to the main screen

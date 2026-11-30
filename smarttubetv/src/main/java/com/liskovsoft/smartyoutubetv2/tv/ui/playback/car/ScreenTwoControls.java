@@ -50,6 +50,9 @@ final class ScreenTwoControls {
 
     private static final long HIDE_MS = 5_000;
     private static final long SEEK_MS = 10_000;
+    // the big round buttons: the same sizes as on the main screen (CenterControls)
+    private static final int SMALL_DP = 76, BIG_DP = 96, BUTTON_GAP_DP = 22;
+    private static final int BAR_TOP_GAP_DP = 6, BAR_BOTTOM_GAP_DP = 12;
 
     private final Context mCtx;
     private final Activity mActivity; // receives the media keys (same as the main screen's buttons)
@@ -63,6 +66,7 @@ final class ScreenTwoControls {
     private final TextView mRemaining;
     private final LinearLayout mTop;
     private final LinearLayout mCenter;
+    private final float mBigScale;
     private final LinearLayout mRow1;
     private final LinearLayout mRow2;
     private String mRowsKey = "";
@@ -94,23 +98,26 @@ final class ScreenTwoControls {
         mPanels = panels;
         mButtons = buttonsSource;
 
-        // big round buttons near the top, same as the main screen (CenterControls)
+        // big round buttons, same as the main screen (CenterControls): as big as there, and in the last line
+        // of the bottom panel - the very bottom of the screen, where they are easy to reach
+        mBigScale = bigScale(ctx);
         mCenter = new LinearLayout(ctx);
         mCenter.setOrientation(LinearLayout.HORIZONTAL);
         mCenter.setGravity(Gravity.CENTER);
-        mCenter.setVisibility(View.GONE);
-        mCenter.addView(button("|◀◀", 76, v -> key(KeyEvent.KEYCODE_MEDIA_PREVIOUS)));
-        mCenter.addView(button("↺ 10", 76, v -> seekBy(-SEEK_MS)));
-        mPlayPause = button("❚❚", 96, v -> key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        mCenter.addView(button("|◀◀", SMALL_DP, v -> key(KeyEvent.KEYCODE_MEDIA_PREVIOUS)));
+        mCenter.addView(button("↺ 10", SMALL_DP, v -> seekBy(-SEEK_MS)));
+        mPlayPause = button("❚❚", BIG_DP, v -> key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
         mCenter.addView(mPlayPause);
-        mCenter.addView(button("10 ↻", 76, v -> seekBy(SEEK_MS)));
-        mCenter.addView(button("▶▶|", 76, v -> key(KeyEvent.KEYCODE_MEDIA_NEXT)));
-        FrameLayout.LayoutParams cLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        cLp.topMargin = dp(70);
-        mCenter.setElevation(dp(16));
+        mCenter.addView(button("10 ↻", SMALL_DP, v -> seekBy(SEEK_MS)));
+        mCenter.addView(button("▶▶|", SMALL_DP, v -> key(KeyEvent.KEYCODE_MEDIA_NEXT)));
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        cLp.gravity = Gravity.CENTER_HORIZONTAL;
+        cLp.topMargin = big(BAR_TOP_GAP_DP);
+        cLp.bottomMargin = big(BAR_BOTTOM_GAP_DP);
 
-        // bottom: title, channel line, buttons row 1, seek bar, buttons row 2 + time (main screen layout)
+        // bottom: title, channel line, buttons row 1, seek bar, buttons row 2 + time, big round buttons
+        // (main screen layout)
         mPanel = new LinearLayout(ctx);
         mPanel.setOrientation(LinearLayout.VERTICAL);
         mPanel.setPadding(dp(32), dp(40), dp(32), dp(14));
@@ -188,10 +195,10 @@ final class ScreenTwoControls {
         bottom.addView(times);
         mPanel.addView(bottom, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
+        mPanel.addView(mCenter, cLp);
 
         root.addView(mPanel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
-        root.addView(mCenter, cLp);
 
         // top right: the lists of this screen (menu, next videos)
         mTop = new LinearLayout(ctx);
@@ -385,21 +392,48 @@ final class ScreenTwoControls {
         TextView b = new TextView(mCtx);
         b.setText(text);
         b.setTextColor(Color.WHITE);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_PX, dp(sizeDp * 0.32f));
+        b.setTextSize(TypedValue.COMPLEX_UNIT_PX, big(sizeDp * 0.32f));
         b.setGravity(Gravity.CENTER);
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
         bg.setColor(0x88000000);
-        bg.setStroke(dp(1.5f), 0x66FFFFFF);
+        bg.setStroke(big(1.5f), 0x66FFFFFF);
         b.setBackground(bg);
         b.setOnClickListener(v -> {
             click.onClick(v);
             showFor();
         });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
-        lp.leftMargin = lp.rightMargin = dp(22);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(big(sizeDp), big(sizeDp));
+        lp.leftMargin = lp.rightMargin = big(BUTTON_GAP_DP);
         b.setLayoutParams(lp);
         return b;
+    }
+
+    /**
+     * Scale of the big round buttons. The app enlarges its screens on the main screen; this screen has the
+     * plain system scale, where the same buttons came out much smaller. So they take the scale of the main
+     * screen's player when it fills its screen: as big here as there. Smaller only if they wouldn't fit.
+     */
+    private float bigScale(Context ctx) {
+        android.util.DisplayMetrics own = ctx.getResources().getDisplayMetrics();
+        float scale = own.density;
+        try {
+            android.util.DisplayMetrics app =
+                    com.liskovsoft.smartyoutubetv2.common.misc.MotherActivity.getCachedDisplayMetrics();
+            float main = app != null
+                    ? app.density * com.liskovsoft.smartyoutubetv2.tv.ui.playback.PlaybackActivity.CAR_PLAYER_FACTOR
+                    : mActivity.getResources().getDisplayMetrics().density;
+            scale = Math.max(scale, main);
+        } catch (Throwable ignored) {
+            // keep this screen's own scale
+        }
+        float need = 4 * (SMALL_DP + 2 * BUTTON_GAP_DP) + BIG_DP + 2 * BUTTON_GAP_DP;
+        float room = own.widthPixels - 2 * 32 * own.density; // the bottom panel's side padding
+        return room > 0 && need * scale > room ? room / need : scale;
+    }
+
+    private int big(float v) {
+        return Math.round(v * mBigScale);
     }
 
     void showFor() {
@@ -411,7 +445,6 @@ final class ScreenTwoControls {
     private void setShown(boolean shown) {
         mPanel.setVisibility(shown ? View.VISIBLE : View.GONE);
         mTop.setVisibility(shown ? View.VISIBLE : View.GONE);
-        mCenter.setVisibility(shown ? View.VISIBLE : View.GONE);
         mHandler.removeCallbacks(mTick);
         if (shown) {
             refreshRows();

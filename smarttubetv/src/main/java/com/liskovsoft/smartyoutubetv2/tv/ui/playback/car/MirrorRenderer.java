@@ -15,6 +15,8 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
 
+import com.liskovsoft.smartyoutubetv2.common.car.CarLog;
+
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
@@ -54,9 +56,29 @@ public final class MirrorRenderer {
     private int mProgram, mTexId, aPos, aTex, uTex;
     private final float[] mMatrix = new float[16];
     private FloatBuffer mQuad;
-    private final Map<Surface, EGLSurface> mTargets = new ConcurrentHashMap<>();
+
+    /** One output: a screen's surface and how it is doing. */
+    private static final class Target {
+        final EGLSurface egl;
+        final String name;
+        final long addedAt = SystemClock.uptimeMillis();
+        volatile long drawnAt;   // the last picture that really went out to it (uptime ms)
+        long drawn;              // pictures since the last report
+        int fails;               // failed pictures in a row
+        boolean tuned;
+
+        Target(EGLSurface egl, String name) {
+            this.egl = egl;
+            this.name = name;
+        }
+    }
+
+    private final Map<Surface, Target> mTargets = new ConcurrentHashMap<>();
     private volatile boolean mReleased;
     private long mFrames;
+    private volatile long mFrameAt; // the last picture from the decoder (uptime ms)
+    private int mLastAddError;
+    private long mLastAddErrorAt;
 
     /**
      * OpenGL starts on its own thread (it can take seconds on a busy head unit), the main thread never waits for it.
@@ -93,9 +115,23 @@ public final class MirrorRenderer {
     }
 
     /**
+     * When this screen last got a picture (uptime ms); while it waits for its first one, the time it was added.
+     * 0 when it isn't drawn by the mirror.
+     */
+    public long lastDrawn(Surface s) {
+        Target t = s == null ? null : mTargets.get(s);
+        return t == null ? 0 : Math.max(t.drawnAt, t.addedAt);
+    }
+
+    /** When the decoder last delivered a picture (uptime ms). */
+    public long lastFrameAt() {
+        return mFrameAt;
+    }
+
+    /**
      * One attempt (the decoder may still hold this surface for a moment: then it fails and the caller tries again).
      */
-    public void addTarget(Surface s) {
+    public void addTarget(Surface s, String name) {
         if (s == null || !s.isValid() || mReleased) {
             return;
         }
@@ -110,10 +146,16 @@ public final class MirrorRenderer {
                 Log.w(TAG, "eglCreateWindowSurface threw", t);
             }
             if (es != null && es != EGL14.EGL_NO_SURFACE) {
-                mTargets.put(s, es);
-                Log.i(TAG, "target added, targets=" + mTargets.size());
+                mTargets.put(s, new Target(es, name));
+                CarLog.i(TAG, name + " screen added, screens=" + mTargets.size());
             } else {
-                Log.w(TAG, "target not ready yet, egl error 0x" + Integer.toHexString(EGL14.eglGetError()));
+                int err = EGL14.eglGetError();
+                long now = SystemClock.uptimeMillis();
+                if (err != mLastAddError || now - mLastAddErrorAt > 5000) { // the caller retries several times a second
+                    mLastAddError = err;
+                    mLastAddErrorAt = now;
+                    CarLog.i(TAG, name + " screen not ready yet, egl error 0x" + Integer.toHexString(err));
+                }
             }
         });
     }
@@ -121,12 +163,26 @@ public final class MirrorRenderer {
     public void removeTarget(Surface s) {
         // synchronous: the caller's surface is about to be destroyed
         runAndWait(() -> {
-            EGLSurface es = mTargets.remove(s);
-            if (es != null) {
+            Target t = mTargets.remove(s);
+            if (t != null) {
                 EGL14.eglMakeCurrent(mDisplay, mPbuffer, mPbuffer, mContext);
-                EGL14.eglDestroySurface(mDisplay, es);
+                EGL14.eglDestroySurface(mDisplay, t.egl);
+                CarLog.i(TAG, t.name + " screen removed, screens=" + mTargets.size());
             }
         });
+    }
+
+    /** A screen that fails three pictures in a row is let go; its owner (DualScreen's watchdog) attaches it again. */
+    private void failed(Surface s, Target t, String what) {
+        int err = EGL14.eglGetError();
+        if (++t.fails == 1) {
+            CarLog.i(TAG, t.name + " screen " + what + ", egl error 0x" + Integer.toHexString(err));
+        }
+        if (t.fails >= 3 && mTargets.remove(s) != null) {
+            EGL14.eglMakeCurrent(mDisplay, mPbuffer, mPbuffer, mContext);
+            EGL14.eglDestroySurface(mDisplay, t.egl);
+            CarLog.i(TAG, t.name + " screen dropped after " + t.fails + " failed pictures, screens=" + mTargets.size());
+        }
     }
 
     public void release() {
@@ -135,8 +191,8 @@ public final class MirrorRenderer {
         }
         runAndWait(() -> {
             mReleased = true;
-            for (EGLSurface es : mTargets.values()) {
-                EGL14.eglDestroySurface(mDisplay, es);
+            for (Target t : mTargets.values()) {
+                EGL14.eglDestroySurface(mDisplay, t.egl);
             }
             mTargets.clear();
             if (mTexture != null) {
@@ -235,13 +291,20 @@ public final class MirrorRenderer {
             EGL14.eglMakeCurrent(mDisplay, mPbuffer, mPbuffer, mContext);
             mTexture.updateTexImage();
             mTexture.getTransformMatrix(mMatrix);
+            mFrameAt = SystemClock.uptimeMillis();
             if (++mFrames % 600 == 1) {
-                Log.i(TAG, "frame " + mFrames + ", targets=" + mTargets.size());
+                report();
             }
-            for (Map.Entry<Surface, EGLSurface> e : mTargets.entrySet()) {
-                EGLSurface es = e.getValue();
+            for (Map.Entry<Surface, Target> e : mTargets.entrySet()) {
+                Target t = e.getValue();
+                EGLSurface es = t.egl;
                 if (!e.getKey().isValid() || !EGL14.eglMakeCurrent(mDisplay, es, es, mContext)) {
+                    failed(e.getKey(), t, "can't be drawn on");
                     continue;
+                }
+                if (!t.tuned) {
+                    t.tuned = true;
+                    EGL14.eglSwapInterval(mDisplay, 0); // never wait for this screen: a slow one must not hold up the other
                 }
                 int[] w = new int[1], h = new int[1];
                 EGL14.eglQuerySurface(mDisplay, es, EGL14.EGL_WIDTH, w, 0);
@@ -260,10 +323,37 @@ public final class MirrorRenderer {
                 GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 16, mQuad);
                 GLES20.glEnableVertexAttribArray(aTex);
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
-                EGL14.eglSwapBuffers(mDisplay, es);
+                if (EGL14.eglSwapBuffers(mDisplay, es)) {
+                    t.fails = 0;
+                    t.drawn++;
+                    t.drawnAt = mFrameAt;
+                } else {
+                    failed(e.getKey(), t, "didn't take the picture");
+                }
             }
         } catch (Throwable t) {
             Log.w(TAG, "draw failed", t);
+        }
+    }
+
+    /** Every 600 pictures: how many each screen got. Into the diary only when a screen got clearly fewer. */
+    private void report() {
+        StringBuilder sb = new StringBuilder("frame ").append(mFrames).append(':');
+        boolean odd = mTargets.isEmpty() && mFrames > 1;
+        for (Target t : mTargets.values()) {
+            sb.append(' ').append(t.name).append('=').append(t.drawn);
+            if (mFrames > 1 && t.drawn < 500 && SystemClock.uptimeMillis() - t.addedAt > 30_000) {
+                odd = true;
+            }
+            t.drawn = 0;
+        }
+        if (mTargets.isEmpty()) {
+            sb.append(" no screen");
+        }
+        if (odd) {
+            CarLog.i(TAG, sb.toString());
+        } else {
+            Log.i(TAG, sb.toString());
         }
     }
 
