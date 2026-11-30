@@ -17,8 +17,10 @@ import android.widget.TextView;
 import com.google.android.exoplayer2.SimpleExoPlayer;
 
 /**
- * Car build: YouTube-app style buttons in the middle of the video while the controls are shown:
+ * Car build: YouTube-app style round buttons shown with the player controls:
  * previous video, back 10 s, play/pause, forward 10 s, next video. Big enough for a finger.
+ * They sit at the very bottom of the screen (easier to reach in the car than the middle or the top):
+ * inside the player controls row, under its two rows of small buttons (car_center_controls_dock).
  */
 public final class CenterControls {
     public interface Host {
@@ -29,8 +31,11 @@ public final class CenterControls {
     }
 
     private static final long SEEK_MS = 10_000;
+    private static final int SMALL_DP = 76, BIG_DP = 96, BUTTON_GAP_DP = 22;
+    private static final int BAR_TOP_GAP_DP = 6, ROW_BOTTOM_GAP_DP = 2;
 
     private final Activity mActivity;
+    private final ViewGroup mRoot;
     private final Host mHost;
     private final LinearLayout mBar;
     private final TextView mPlayPause;
@@ -50,22 +55,54 @@ public final class CenterControls {
 
     public CenterControls(Activity activity, ViewGroup root, Host host) {
         mActivity = activity;
+        mRoot = root;
         mHost = host;
         mBar = new LinearLayout(activity);
         mBar.setOrientation(LinearLayout.HORIZONTAL);
         mBar.setGravity(Gravity.CENTER);
-        mBar.setVisibility(View.GONE);
-        mBar.addView(button("|◀◀", 76, v -> sendKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)));
-        mBar.addView(button("↺ 10", 76, v -> seekBy(-SEEK_MS)));
-        mPlayPause = button("❚❚", 96, v -> playPause());
+        mBar.addView(button("|◀◀", SMALL_DP, v -> sendKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)));
+        mBar.addView(button("↺ 10", SMALL_DP, v -> seekBy(-SEEK_MS)));
+        mPlayPause = button("❚❚", BIG_DP, v -> playPause());
         mBar.addView(mPlayPause);
-        mBar.addView(button("10 ↻", 76, v -> seekBy(SEEK_MS)));
-        mBar.addView(button("▶▶|", 76, v -> next()));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        lp.topMargin = dp(70);
-        mBar.setElevation(dp(16));
-        root.addView(mBar, lp);
+        mBar.addView(button("10 ↻", SMALL_DP, v -> seekBy(SEEK_MS)));
+        mBar.addView(button("▶▶|", SMALL_DP, v -> next()));
+        // the bar is put into the player controls row as soon as that row is on screen (see dock())
+    }
+
+    /**
+     * Puts the bar into the bottom of the player controls row (the row is created late and can be created again).
+     * In a narrow split-screen pane the bar is scaled down to fit.
+     */
+    private void dock() {
+        View dock = mRoot.findViewById(com.liskovsoft.smartyoutubetv2.tv.R.id.car_center_controls_dock);
+        if (!(dock instanceof ViewGroup)) {
+            return;
+        }
+        if (mBar.getParent() != dock) {
+            if (mBar.getParent() instanceof ViewGroup) {
+                ((ViewGroup) mBar.getParent()).removeView(mBar);
+            }
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL);
+            lp.topMargin = dp(BAR_TOP_GAP_DP);
+            ((ViewGroup) dock).addView(mBar, lp);
+            // the row keeps a gap under its small buttons: not needed under the big ones, they go as low as they can
+            View row = (View) dock.getParent();
+            if (row != null) {
+                row.setPadding(row.getPaddingLeft(), row.getPaddingTop(), row.getPaddingRight(), dp(ROW_BOTTOM_GAP_DP));
+            }
+        }
+        int room = dock.getWidth() - dp(12);
+        int need = dp(4 * (SMALL_DP + 2 * BUTTON_GAP_DP) + BIG_DP + 2 * BUTTON_GAP_DP);
+        float scale = room > 0 && need > room ? Math.max(0.5f, room / (float) need) : 1f;
+        if (mBar.getWidth() > 0) {
+            mBar.setPivotX(mBar.getWidth() / 2f);
+            mBar.setPivotY(mBar.getHeight() / 2f);
+        }
+        if (Math.abs(mBar.getScaleX() - scale) > 0.01f) {
+            mBar.setScaleX(scale);
+            mBar.setScaleY(scale);
+        }
     }
 
     private int dp(float v) {
@@ -89,7 +126,7 @@ public final class CenterControls {
             mHost.onUserAction();
         });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
-        lp.leftMargin = lp.rightMargin = dp(22);
+        lp.leftMargin = lp.rightMargin = dp(BUTTON_GAP_DP);
         b.setLayoutParams(lp);
         return b;
     }
@@ -114,8 +151,8 @@ public final class CenterControls {
             mHost.onUserAction();
         }
         boolean show = mHost.isControlsShown() && mHost.getPlayer() != null;
-        mBar.setVisibility(show ? View.VISIBLE : View.GONE);
         if (show) {
+            dock(); // part of the controls row: shown, hidden and scrolled away together with it
             mPlayPause.setText(mHost.getPlayer().getPlayWhenReady() ? "❚❚" : "▶");
         }
     }

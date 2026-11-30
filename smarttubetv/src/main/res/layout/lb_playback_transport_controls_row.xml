@@ -204,4 +204,13 @@
 
 
     </com.liskovsoft.smartyoutubetv2.tv.ui.mod.leanback.playerglue.tweaks.PlaybackTransportRowView>
+
+    <!-- PiloTube (car): the big round buttons (previous, back 10 s, play/pause, forward 10 s, next) are put
+         here by CenterControls: at the very bottom of the screen, where they are easy to reach. Empty otherwise. -->
+    <FrameLayout
+        android:id="@+id/car_center_controls_dock"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:clipChildren="false"
+        android:clipToPadding="false" />
 </LinearLayout>
