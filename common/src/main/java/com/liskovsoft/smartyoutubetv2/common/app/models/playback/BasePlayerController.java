@@ -50,6 +50,9 @@ public abstract class BasePlayerController implements PlayerEventListener {
             return;
         }
         getPlayer().showControls(false);
+        if (settingsPresenter.isComments() && com.liskovsoft.smartyoutubetv2.common.car.CarState.sMainVideoArea != null) {
+            return; // Car build: the comments list puts the video beside itself (fits full screen and split screen)
+        }
         // Dialog takes up 37% of the screen space
         float dialogWidth = Helpers.isCutoutMode(getContext()) ? 33 : 37 * getMainUIData().getUIScale();
         float initialZoom = 100;
@@ -71,6 +74,7 @@ public abstract class BasePlayerController implements PlayerEventListener {
         if (getPlayer() == null || getPlayerTweaksData().isDontResizeVideoToFitDialogEnabled()) {
             return;
         }
+        com.liskovsoft.smartyoutubetv2.common.car.CarState.setMainVideoArea(null);
         getPlayer().setZoomPercents(getPlayerData().getZoomPercents());
         getPlayer().setVideoGravity(Gravity.CENTER);
     };

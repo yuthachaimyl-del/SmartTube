@@ -42,6 +42,27 @@ public final class CarState {
         return true;
     }
 
+    /** The main screen's player: where its video goes while a dialog sits beside it. */
+    public interface VideoArea {
+        void setVideoArea(android.graphics.Rect area);
+    }
+
+    public static volatile VideoArea sMainVideoArea;
+    /** True while the main screen's comments placed the video themselves. */
+    public static volatile boolean sMainVideoPlaced;
+
+    /** The main screen's video keeps this part of its window (pixels); null = the whole window again. */
+    public static void setMainVideoArea(android.graphics.Rect area) {
+        VideoArea v = sMainVideoArea;
+        if (v != null && (area != null || sMainVideoPlaced)) {
+            sMainVideoPlaced = area != null;
+            try {
+                v.setVideoArea(area);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private CarState() {
     }
 }

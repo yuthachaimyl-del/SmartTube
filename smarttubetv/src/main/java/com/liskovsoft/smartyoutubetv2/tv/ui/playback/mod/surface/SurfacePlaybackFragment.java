@@ -75,6 +75,7 @@ public class SurfacePlaybackFragment extends PlaybackSupportFragment {
 
     @Override
     public void onDestroyView() {
+        registerCarVideoArea(false);
         mVideoSurfaceWrapper = null;
         super.onDestroyView();
     }
@@ -298,6 +299,7 @@ public class SurfacePlaybackFragment extends PlaybackSupportFragment {
      * windows, above it on narrow ones); null = full screen again. Subtitles follow the video.
      */
     public void setVideoArea(android.graphics.Rect area) {
+        com.liskovsoft.smartyoutubetv2.common.car.CarState.sMainVideoArea = mCarVideoArea; // the player on screen now
         View root = getView();
         if (root == null || mVideoSurfaceRoot == null) {
             return;
@@ -314,6 +316,24 @@ public class SurfacePlaybackFragment extends PlaybackSupportFragment {
             subsParams.gravity = area == null ? Gravity.CENTER : Gravity.TOP | Gravity.START;
             mLeanbackSubtitles.setLayoutParams(subsParams);
             ViewUtil.setPadding(mLeanbackSubtitles, area == null ? mSubtitlesPadding : mSubtitlesPadding / 3);
+        }
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        registerCarVideoArea(true);
+    }
+
+    private final com.liskovsoft.smartyoutubetv2.common.car.CarState.VideoArea mCarVideoArea = this::setVideoArea;
+
+    /** Car build: the comments dialog asks this player to move its video aside. */
+    protected void registerCarVideoArea(boolean on) {
+        if (on) {
+            com.liskovsoft.smartyoutubetv2.common.car.CarState.sMainVideoArea = mCarVideoArea;
+        } else if (com.liskovsoft.smartyoutubetv2.common.car.CarState.sMainVideoArea == mCarVideoArea) {
+            com.liskovsoft.smartyoutubetv2.common.car.CarState.sMainVideoArea = null;
+            com.liskovsoft.smartyoutubetv2.common.car.CarState.sMainVideoPlaced = false;
         }
     }
 
