@@ -104,7 +104,9 @@ public final class LiveBandwidthMeter implements BandwidthMeter, TransferListene
         long now = SystemClock.elapsedRealtime();
         account(now);
         long newest = now / SLOT_MS;
-        long oldest = newest - Math.min(SLOTS - 1, MAX_AGE_MS / SLOT_MS);
+        // (never below slot 0: in the first minute after power-on there is no older time, and a negative slot
+        // would index the ring at -1)
+        long oldest = Math.max(0, newest - Math.min(SLOTS - 1, MAX_AGE_MS / SLOT_MS));
         long bytes = 0;
         long activeMs = 0;
         for (long n = newest; n >= oldest && activeMs < wantedActiveMs; n--) {
